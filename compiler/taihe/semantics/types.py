@@ -299,6 +299,48 @@ class SetType(GenericType):
         return v.visit_set_type(self)
 
 
+@dataclass(frozen=True, repr=False)
+class AsyncSetterType(GenericType):
+    item_ty: Type
+
+    @property
+    @override
+    def signature(self):
+        return f"AsyncCallback<{self.item_ty.signature}>"
+
+    @classmethod
+    def try_construct(
+        cls, ty_ref: "TypeRefDecl", *args_ty: Type
+    ) -> "AsyncSetterType":
+        if len(args_ty) != 1:
+            raise GenericArgumentsError(ty_ref, 1, len(args_ty))
+        return cls(ty_ref, args_ty[0])
+
+    @override
+    def _accept(self, v: "TypeVisitor[T]") -> T:
+        return v.visit_async_setter_type(self)
+
+
+@dataclass(frozen=True, repr=False)
+class AsyncResultType(GenericType):
+    item_ty: Type
+
+    @property
+    @override
+    def signature(self):
+        return f"AsyncResult<{self.item_ty.signature}>"
+
+    @classmethod
+    def try_construct(cls, ty_ref: "TypeRefDecl", *args_ty: Type) -> "AsyncResultType":
+        if len(args_ty) != 1:
+            raise GenericArgumentsError(ty_ref, 1, len(args_ty))
+        return cls(ty_ref, args_ty[0])
+
+    @override
+    def _accept(self, v: "TypeVisitor[T]") -> T:
+        return v.visit_async_result_type(self)
+
+
 # Builtin Generics Map
 BUILTIN_GENERICS: dict[str, type[GenericType]] = {
     "Array": ArrayType,
@@ -306,6 +348,8 @@ BUILTIN_GENERICS: dict[str, type[GenericType]] = {
     "Vector": VectorType,
     "Map": MapType,
     "Set": SetType,
+    "AsyncSetter": AsyncSetterType,
+    "AsyncResult": AsyncResultType,
 }
 
 

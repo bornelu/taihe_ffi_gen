@@ -47,6 +47,8 @@ if TYPE_CHECKING:
     )
     from taihe.semantics.types import (
         ArrayType,
+        AsyncResultType,
+        AsyncSetterType,
         BuiltinType,
         CallbackType,
         EnumType,
@@ -166,6 +168,12 @@ class TypeVisitor(Generic[T]):
         return self.visit_generic_type(t)
 
     def visit_set_type(self, t: "SetType") -> T:
+        return self.visit_generic_type(t)
+
+    def visit_async_setter_type(self, t: "AsyncSetterType") -> T:
+        return self.visit_generic_type(t)
+
+    def visit_async_result_type(self, t: "AsyncResultType") -> T:
         return self.visit_generic_type(t)
 
 
