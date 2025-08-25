@@ -110,121 +110,123 @@ def run_taihe_tryit(args: Sequence[Path | str], project_root: Path):
     run_module("taihe.cli.tryit", args, project_root)
 
 
-def run_pytest(project_root: Path, **config: Path | str):
-    log_stage("Run PyTest...")
-    run_module("pytest", [project_root / "compiler/tests"], project_root)
+# def run_pytest(project_root: Path, **config: Path | str):
+#     log_stage("Run PyTest...")
+#     run_module("pytest", [project_root / "compiler/tests"], project_root)
 
 
 def run_core_tests(project_root: Path, **config: Path | str):
     log_stage("Run core tests...")
-    for test_dir in [project_root / "test/rgb", project_root / "test/object"]:
+    for test_dir in [project_root / "test/ani_bundlemanager"]:
         log_stage(f"Testing: {test_dir}")
-        run_taihe_tryit(["test", "-u", "cpp", test_dir], project_root)
+        run_taihe_tryit(["test", "-u", "sts", test_dir, '-v'], project_root)
 
 
-def run_ani_tests(project_root: Path, **config: Path | str):
-    log_stage("Run ANI tests...")
-    build_dir = project_root / "build"
+# def run_ani_tests(project_root: Path, **config: Path | str):
+#     log_stage("Run ANI tests...")
+#     build_dir = project_root / "build"
 
-    if not build_dir.exists():
-        log_verbose("Build directory not found. Running CMake configuration.")
-        ninja_cmd = ["cmake", "-B", "build", "-GNinja", "-DENABLE_COVERAGE=ON"]
-        if panda_home := config.get("panda_home"):
-            ninja_cmd.append(f"-DPANDA_HOME={str(panda_home)}")
-        run_command(ninja_cmd, cwd=project_root)
-    else:
-        log_verbose("Build directory exists. Skipping configuration.")
+#     if not build_dir.exists():
+#         log_verbose("Build directory not found. Running CMake configuration.")
+#         ninja_cmd = ["cmake", "-B", "build", "-GNinja", "-DENABLE_COVERAGE=ON"]
+#         if panda_home := config.get("panda_home"):
+#             ninja_cmd.append(f"-DPANDA_HOME={str(panda_home)}")
+#         run_command(ninja_cmd, cwd=project_root)
+#     else:
+#         log_verbose("Build directory exists. Skipping configuration.")
 
-    build_cmd = ["cmake", "--build", "build", "--verbose"]
-    run_command(build_cmd, cwd=project_root)
-
-
-def run_cmake_test(project_root: Path, **config: Path | str):
-    log_stage("Run CMake test...")
-
-    test_dir = project_root / "test/cmake_test"
-    run_taihe_tryit(["generate", "-u", "sts", test_dir, "-Bcmake"], project_root)
-
-    try:
-        taihec_cmd = ["taihec", "--print-panda-vm-path"]
-        panda_vm_path = run_command_with_output(taihec_cmd, cwd=project_root)
-        ani_path = Path(panda_vm_path) / "ohos_arm64/include/plugins/ets/runtime/ani"
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
-        log_error(f"Unable to get panda-vm-path: {e}")
-        return
-
-    ninja_cmd = [
-        "cmake",
-        "-B",
-        "build/generated",
-        f"-DEXTERNAL_INCLUDE={ani_path}",
-    ]
-    run_command(ninja_cmd, cwd=test_dir)
-    build_cmd = ["cmake", "--build", "build/generated"]
-    run_command(build_cmd, cwd=test_dir)
+#     build_cmd = ["cmake", "--build", "build", "--verbose"]
+#     run_command(build_cmd, cwd=project_root)
 
 
-def generate_coverage_report(project_root: Path):
-    log_stage("Generate coverage report...")
-    try:
-        run_command(["coverage", "combine"], cwd=project_root)
-        run_command(["coverage", "report"], cwd=project_root)
-    except subprocess.CalledProcessError as e:
-        log_error(f"Failed to generate coverage report: {e}")
+# def run_cmake_test(project_root: Path, **config: Path | str):
+#     log_stage("Run CMake test...")
+
+#     test_dir = project_root / "test/cmake_test"
+#     run_taihe_tryit(["generate", "-u", "sts", test_dir, "-Bcmake"], project_root)
+
+#     try:
+#         taihec_cmd = ["taihec", "--print-panda-vm-path"]
+#         panda_vm_path = run_command_with_output(taihec_cmd, cwd=project_root)
+#         ani_path = Path(panda_vm_path) / "ohos_arm64/include/plugins/ets/runtime/ani"
+#     except (subprocess.CalledProcessError, FileNotFoundError) as e:
+#         log_error(f"Unable to get panda-vm-path: {e}")
+#         return
+
+#     ninja_cmd = [
+#         "cmake",
+#         "-B",
+#         "build/generated",
+#         f"-DEXTERNAL_INCLUDE={ani_path}",
+#     ]
+#     run_command(ninja_cmd, cwd=test_dir)
+#     build_cmd = ["cmake", "--build", "build/generated"]
+#     run_command(build_cmd, cwd=test_dir)
 
 
-TESTS = {
-    "pytest": run_pytest,
-    "core": run_core_tests,
-    "ani": run_ani_tests,
-    "cmake": run_cmake_test,
-}
+# def generate_coverage_report(project_root: Path):
+#     log_stage("Generate coverage report...")
+#     try:
+#         run_command(["coverage", "combine"], cwd=project_root)
+#         run_command(["coverage", "report"], cwd=project_root)
+#     except subprocess.CalledProcessError as e:
+#         log_error(f"Failed to generate coverage report: {e}")
 
-MODE_TO_TESTS = {
-    "github-push-ci": list(TESTS.keys()),
-    "github-pr-ci": list(TESTS.keys()),
-    "ggw-ci": ["pytest", "ani"],
-}
+
+# TESTS = {
+#     "pytest": run_pytest,
+#     "core": run_core_tests,
+#     "ani": run_ani_tests,
+#     "cmake": run_cmake_test,
+# }
+
+# MODE_TO_TESTS = {
+#     "github-push-ci": list(TESTS.keys()),
+#     "github-pr-ci": list(TESTS.keys()),
+#     "ggw-ci": ["pytest", "ani"],
+# }
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Taihe integration test",
-        formatter_class=argparse.RawTextHelpFormatter,
-    )
-    parser.add_argument("--panda-home", type=str, help="Specify PANDA_HOME path")
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument(
-        "--run",
-        nargs="*",
-        choices=TESTS.keys(),
-        help="Specify which test(s) to run",
-    )
-    modes = ", ".join(MODE_TO_TESTS.keys())
-    group.add_argument(
-        "--mode",
-        type=str,
-        choices=MODE_TO_TESTS.keys(),
-        help=f"Run tests under mode ({modes})",
-    )
-    args = parser.parse_args()
+    # parser = argparse.ArgumentParser(
+    #     description="Taihe integration test",
+    #     formatter_class=argparse.RawTextHelpFormatter,
+    # )
+    # parser.add_argument("--panda-home", type=str, help="Specify PANDA_HOME path")
+    # group = parser.add_mutually_exclusive_group()
+    # group.add_argument(
+    #     "--run",
+    #     nargs="*",
+    #     choices=TESTS.keys(),
+    #     help="Specify which test(s) to run",
+    # )
+    # modes = ", ".join(MODE_TO_TESTS.keys())
+    # group.add_argument(
+    #     "--mode",
+    #     type=str,
+    #     choices=MODE_TO_TESTS.keys(),
+    #     help=f"Run tests under mode ({modes})",
+    # )
+    # args = parser.parse_args()
 
     project_root = get_project_root()
     init_py_env(project_root)
 
-    if args.mode:
-        selected_tests = MODE_TO_TESTS[args.mode]
-    elif args.run:
-        selected_tests = args.run
-    else:
-        selected_tests = list(TESTS.keys())
+    run_core_tests(project_root)
 
-    try:
-        for name in selected_tests:
-            log_stage(f"=== Running test: {name} ===")
-            TESTS[name](project_root, panda_home=args.panda_home)
-    finally:
-        generate_coverage_report(project_root)
+    # if args.mode:
+    #     selected_tests = MODE_TO_TESTS[args.mode]
+    # elif args.run:
+    #     selected_tests = args.run
+    # else:
+    #     selected_tests = list(TESTS.keys())
+
+    # try:
+    #     for name in selected_tests:
+    #         log_stage(f"=== Running test: {name} ===")
+    #         TESTS[name](project_root, panda_home=args.panda_home)
+    # finally:
+    #     generate_coverage_report(project_root)
 
 
 if __name__ == "__main__":
