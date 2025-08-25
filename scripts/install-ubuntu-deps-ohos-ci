@@ -1,0 +1,343 @@
+#!/bin/bash
+source "$(dirname "$0")/common_lib.sh"
+
+MIRROR_BASE=mirrors.tuna.tsinghua.edu.cn
+MIRROR_APT="http://$MIRROR_BASE/ubuntu"
+MIRROR_PYPI="http://$MIRROR_BASE/pypi/web/simple"
+MIRROR_MINIFORGE="https://$MIRROR_BASE/github-release/conda-forge/miniforge/LatestRelease"
+PY_PATH=""
+MODE=""
+
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --mode)
+                MODE="$2"
+                shift 2
+                ;;
+            --mode=*)
+                MODE="${1#*=}"
+                shift
+                ;;
+            --help|-h)
+                echo "Usage: $0 --mode [ggw-ci|taihe-dev]"
+                exit 0
+                ;;
+            *)
+                log_error "Unknown argument: $1"
+                exit 1
+                ;;
+        esac
+    done
+
+    # default
+    if [[ -z "$MODE" ]]; then
+        MODE="taihe-dev"
+    fi
+
+    case "$MODE" in
+        ggw-ci|taihe-dev) ;; # valid
+        *)
+            log_error "Invalid mode: $MODE"
+            echo "Allowed values: ggw-ci, taihe-dev"
+            exit 1
+            ;;
+    esac
+}
+
+# This function is called magically when bash cannot find a command
+command_not_found_handle() {
+    log_action "Command \"$1\" not found, installing..."
+    case "$1" in
+        ninja|uv)         install_pip_pkgs "$1";;
+        java)             install_apt_pkgs default-jre-headless;;
+        python|python3)   install_apt_pkgs python-is-python3;;
+        pip3)             install_apt_pkgs python3-pip;;
+        cmake|clang|curl) install_apt_pkgs "$1";;
+        *) log_error "Unknown command $1" && exit 2;;
+    esac
+}
+
+ensure_command() {
+    for cmd in "$@"; do
+        command -v "$cmd" &>/dev/null || command_not_found_handle "$cmd"
+    done;
+}
+
+install_apt_pkgs() {
+    log_verbose "Installing with apt-get: $*"
+    local apt_sources_list="/tmp/mirrorlist"
+    local apt_opts="Dir::Etc::sourcelist=$apt_sources_list"
+
+    if [[ ! -f "$apt_sources_list" ]]; then
+        log_verbose "Creating a temporary sources.list using mirror $MIRROR_APT"
+        sed -Ee "s|http://.*.ubuntu.com/ubuntu/|$MIRROR_APT|g" \
+            /etc/apt/sources.list > "$apt_sources_list"
+        apt-get -o "$apt_opts" update
+    fi
+
+    # Install the packages
+    DEBIAN_FRONTEND=noninteractive apt-get -o "$apt_opts" install --yes "$@"
+}
+
+install_pip_pkgs() {
+    log_verbose "Installing with pip: $*"
+    "$PY_PATH" -m pip install --trusted-host "$MIRROR_BASE" -i "$MIRROR_PYPI" "$@"
+}
+
+# Version comparison: return 0 if A >= B, return 1 if A < B
+_ver_ge() {
+    # Using sort -V for semantic version comparison
+    local A="$1" B="$2"
+    # If the minimum value is not A, then A >= B
+    [ "$(printf '%s\n' "$B" "$A" | sort -V | head -n1)" != "$A" ]
+}
+
+# Simple downloader: curl is preferred, wget is an alternative
+_fetch() {
+    local url="$1" out="$2"
+    ensure_command curl
+    curl -fL --retry 3 --connect-timeout 15 -o "$out" "$url"
+}
+
+# Install Miniforge (Tsinghua mirror) and echo the python3 path
+_install_miniforge_no_sudo() {
+    local arch="$(uname -m)"
+    local fname
+    case "$arch" in
+        x86_64)  fname="Miniforge3-Linux-x86_64.sh" ;;
+        aarch64) fname="Miniforge3-Linux-aarch64.sh" ;;
+        *) log_error "Unsupported arch: $arch"; return 1 ;;
+    esac
+    local url="$MIRROR_MINIFORGE/$fname"
+
+    mkdir -p "$PROJECT_ROOT/.cache"
+    local installer="$PROJECT_ROOT/.cache/$fname"
+
+    log_stage "Downloading Miniforge: $url"
+    _fetch "$url" "$installer"
+
+    local prefix="$PROJECT_ROOT/.miniforge"
+    if [[ -d "$prefix" ]]; then
+        log_stage "Miniforge already exists at $prefix, updating …"
+        bash "$installer" -b -u -p "$prefix" >/dev/null 2>&1
+    else
+        bash "$installer" -b -p "$prefix" >/dev/null 2>&1
+    fi
+    echo "$prefix/bin/python3"
+}
+
+_ensure_python_ge_310() {
+    if command -v python3 >/dev/null 2>&1; then
+        PY_PATH="$(command -v python3)"
+    elif command -v python >/dev/null 2>&1; then
+        PY_PATH="$(command -v python)"
+    fi
+
+    local need_install=1
+    if [[ -n "$PY_PATH" ]]; then
+        local v
+        v="$("$PY_PATH" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))')" || v=""
+        log_verbose "Detected system Python: $PY_PATH ${v:+($v)}"
+        if [[ -n "$v" ]] && _ver_ge "$v" "3.10.0"; then
+            need_install=0
+        fi
+    fi
+
+    if [[ $need_install -eq 1 ]]; then
+        log_stage "Python < 3.10 or not found; installing user-local Miniforge …"
+        py="$(_install_miniforge_no_sudo)" || return 1
+    fi
+
+    log_verbose "Using Python interpreter: $PY_PATH"
+
+    if [[ ! -x "$PY_PATH" ]]; then
+        log_error "Usable Python interpreter not found."
+        return 1
+    fi
+
+    log_stage "Upgrading pip/setuptools/wheel …"
+    "$PY_PATH" -m pip --version || true
+    "$PY_PATH" -m pip install -U pip setuptools wheel --trusted-host "$MIRROR_BASE" -i "$MIRROR_PYPI"
+}
+
+__uv() {
+    # Prefer using the project's local Python
+    local miniforge_py="$PROJECT_ROOT/.miniforge/bin/python3"
+    local miniforge_uv="$PROJECT_ROOT/.miniforge/bin/uv"
+
+    # 1) First determine whether the .miniforge uv is available
+    if [[ -x "$miniforge_uv" ]]; then
+        "$miniforge_uv" --directory="$PROJECT_ROOT" "$@" --python "$miniforge_py"
+        return $?
+    fi
+
+    # 2) 如果没有 .miniforge，则尝试系统 uv
+    if command -v uv >/dev/null 2>&1; then
+        if [[ -x "$miniforge_py" ]]; then
+            uv --directory="$PROJECT_ROOT" "$@" --python "$miniforge_py"
+            return $?
+        fi
+        # Fallback: still allow uv to resolve the interpreter itself
+        uv --directory="$PROJECT_ROOT" "$@"
+        return $?
+    fi
+}
+
+nb_has_symbol() {
+    # nb_has_symbol <file> <GLIBCXX_* symbol>
+    local f="$1" sym="$2"
+    [[ -r "$f" ]] || return 1
+    strings -a -- "$f" | grep -q -- "$sym"
+}
+
+nb_first_existing() {
+    # print first existing path from args
+    for p in "$@"; do [[ -e "$p" ]] && { echo "$p"; return 0; }; done
+    return 1
+}
+
+nb_find_candidates_libstdcxx() {
+    # Find a libstdc++.so.6 that provides GLIBCXX_3.4.30+, prefer conda > system > gcc-toolset > compiler path
+    local cands=()
+    local miniforge_prefix="$PROJECT_ROOT/.miniforge"
+    [[ -n "$miniforge_prefix" ]] && cands+=("$miniforge_prefix/lib/libstdc++.so.6" "$miniforge_prefix/lib/libstdc++.so.6."*)
+    cands+=("/usr/lib/x86_64-linux-gnu/libstdc++.so.6" "/usr/lib/x86_64-linux-gnu/libstdc++.so.6."*)
+    cands+=("/lib/x86_64-linux-gnu/libstdc++.so.6" "/lib/x86_64-linux-gnu/libstdc++.so.6."*)
+    # gcc-toolset (RHEL/CentOS)
+    for d in /opt/rh/gcc-toolset-*/root/usr/lib64; do
+        [[ -d "$d" ]] && cands+=("$d/libstdc++.so.6" "$d/libstdc++.so.6."*)
+    done
+    # from current compiler
+    if command -v ${CXX:-g++} >/dev/null 2>&1; then
+        local cc_path="$(${CXX:-g++} -print-file-name=libstdc++.so.6 2>/dev/null)"
+        [[ -e "$cc_path" ]] && cands+=("$cc_path")
+    fi
+    # print first that has GLIBCXX_3.4.30
+    for f in "${cands[@]}"; do
+        [[ -e "$f" ]] || continue
+        if nb_has_symbol "$f" "GLIBCXX_3.4.30"; then
+            echo "$f"; return 0
+        fi
+    done
+    return 1
+}
+
+nb_find_candidates_libgcc() {
+    local cands=()
+    local miniforge_prefix="$PROJECT_ROOT/.miniforge"
+    [[ -n "$miniforge_prefix" ]] && cands+=("$miniforge_prefix/lib/libgcc_s.so.1")
+    cands+=("/usr/lib/x86_64-linux-gnu/libgcc_s.so.1" "/lib/x86_64-linux-gnu/libgcc_s.so.1")
+    for d in /opt/rh/gcc-toolset-*/root/usr/lib64; do
+        [[ -d "$d" ]] && cands+=("$d/libgcc_s.so.1")
+    done
+    for f in "${cands[@]}"; do [[ -e "$f" ]] && { echo "$f"; return 0; }; done
+    return 1
+}
+
+nb_copy_with_priv() {
+    # nb_copy_with_priv <src> <dst>
+    local src="$1" dst="$2"
+    if install -m 0644 -D -- "$src" "$dst" 2>/dev/null; then return 0; fi
+    if command -v sudo >/dev/null 2>&1; then
+        sudo install -m 0644 -D -- "$src" "$dst"
+        return $?
+    fi
+    return 1
+}
+
+nb_move_with_priv() {
+    # nb_move_with_priv <src> <dst>
+    local src="$1" dst="$2"
+    if mv -f -- "$src" "$dst" 2>/dev/null; then return 0; fi
+    if command -v sudo >/dev/null 2>&1; then
+        sudo mv -f -- "$src" "$dst"
+        return $?
+    fi
+    return 1
+}
+
+nb_file_copy_backup() {
+    # nb_file_copy_backup <file> => prints backup path, returns 0 if ok (even if original missing)
+    local f="$1"
+    if [[ -e "$f" ]]; then
+        local bak="${f}.$(date +%Y%m%d%H%M%S).bak"
+        if ! nb_copy_with_priv "$f" "$bak"; then
+            log_verbose "WARN: failed to backup $f"; echo ""; return 1
+        fi
+        echo "$bak"; return 0
+    else
+        echo ""; return 0
+    fi
+}
+
+nb_fix_nextbuild_libstdcxx_if_needed() {
+    local nb_dir="/opt/buildtools/nextbuild/lib64"
+    local nb_lib="$nb_dir/nblibstdc++.so"
+    [[ -e "$nb_dir" ]] || { log_verbose "nextbuild dir not found ($nb_dir), skip"; return 0; }
+    [[ -e "$nb_lib" ]] || { log_verbose "nextbuild lib not found ($nb_lib), skip"; return 0; }
+
+    if nb_has_symbol "$nb_lib" "GLIBCXX_3.4.30"; then
+        log_verbose "nextbuild libstdc++ already >= GLIBCXX_3.4.30, skip"; return 0
+    fi
+
+    log_stage "nextbuild libstdc++ too old, searching replacement..."
+    local newlib
+    newlib="$(nb_find_candidates_libstdcxx)" || {
+        log_verbose "WARN: no suitable libstdc++.so.6 (with GLIBCXX_3.4.30) found; skip fix"; return 0;
+    }
+    log_stage "Using replacement: $newlib"
+
+    local bak
+    bak="$(nb_file_copy_backup "$nb_lib")" || true
+    if ! nb_copy_with_priv "$newlib" "$nb_lib"; then
+        log_error "ERROR: copy failed (need permissions?). Try: sudo install -m 0644 -D \"$newlib\" \"$nb_lib\""
+        return 0
+    fi
+    log_verbose "Replaced nblibstdc++.so (backup: ${bak:-none})"
+
+    # Optional: refresh libgcc if present in nextbuild
+    local nb_gcc="$nb_dir/libgcc_s.so.1"
+    if [[ -e "$nb_gcc" ]]; then
+        local newgcc
+        newgcc="$(nb_find_candidates_libgcc)" || true
+        if [[ -n "$newgcc" ]]; then
+            local bak2; bak2="$(nb_file_copy_backup "$nb_gcc")" || true
+            nb_copy_with_priv "$newgcc" "$nb_gcc" && log_verbose "Updated libgcc_s.so.1 (backup: ${bak2:-none})"
+        fi
+    fi
+
+    # Final verify
+    if nb_has_symbol "$nb_lib" "GLIBCXX_3.4.30"; then
+        log_verbose "nextbuild fix OK (GLIBCXX_3.4.30 present)"
+    else
+        log_verbose "WARN: replacement does not expose GLIBCXX_3.4.30; please verify your candidate"
+    fi
+}
+
+main() {
+    log_action "Mode: $MODE"
+
+    if [[ "$MODE" == "ggw-ci" ]]; then
+        log_stage "Running in ggw-ci mode"
+    elif [[ "$MODE" == "taihe-dev" ]]; then
+        log_stage "Running in taihe-dev mode"
+    fi
+
+    # Ensure Python >= 3.10
+    log_stage "Checking python version" && _ensure_python_ge_310
+
+    # `uv bulid` runs ANTLR using java. Ensure java exists here.
+    # Since we cannot intercept a missing command in Python.
+    log_stage "Checking uv deps" && ensure_command java uv
+    log_stage "Syncing compiler deps" && __uv sync
+    log_stage "Generate grammar" && __uv build
+    log_stage "Checking build deps" && ensure_command python curl cmake clang ninja
+    log_stage "Update /opt/buildtools/nextbuild/lib64" && nb_fix_nextbuild_libstdcxx_if_needed
+    log_stage "Done!"
+}
+
+init_shell_options
+chdir_root
+parse_args "$@"
+main
