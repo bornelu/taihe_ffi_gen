@@ -1,0 +1,199 @@
+#!/bin/bash
+source "$(dirname "$0")/common_lib.sh"
+
+MIRROR_BASE=mirrors.tuna.tsinghua.edu.cn
+MIRROR_APT="http://$MIRROR_BASE/ubuntu"
+MIRROR_PYPI="http://$MIRROR_BASE/pypi/web/simple"
+MIRROR_MINIFORGE="https://$MIRROR_BASE/github-release/conda-forge/miniforge/LatestRelease"
+MODE=""
+
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --mode)
+                MODE="$2"
+                shift 2
+                ;;
+            --mode=*)
+                MODE="${1#*=}"
+                shift
+                ;;
+            --help|-h)
+                echo "Usage: $0 --mode [ggw-ci|taihe-dev]"
+                exit 0
+                ;;
+            *)
+                log_error "Unknown argument: $1"
+                exit 1
+                ;;
+        esac
+    done
+
+    # default
+    if [[ -z "$MODE" ]]; then
+        MODE="taihe-dev"
+    fi
+
+    case "$MODE" in
+        ggw-ci|taihe-dev) ;; # valid
+        *)
+            log_error "Invalid mode: $MODE"
+            echo "Allowed values: ggw-ci, taihe-dev"
+            exit 1
+            ;;
+    esac
+}
+
+# This function is called magically when bash cannot find a command
+command_not_found_handle() {
+    log_action "Command \"$1\" not found, installing..."
+    case "$1" in
+        ninja|uv)         install_pip_pkgs "$1";;
+        java)             install_apt_pkgs default-jre-headless;;
+        python|python3)   install_apt_pkgs python-is-python3;;
+        pip3)             install_apt_pkgs python3-pip;;
+        cmake|clang|curl) install_apt_pkgs "$1";;
+        *) log_error "Unknown command $1" && exit 2;;
+    esac
+}
+
+ensure_command() {
+    for cmd in "$@"; do
+        command -v "$cmd" &>/dev/null || command_not_found_handle "$cmd"
+    done;
+}
+
+install_apt_pkgs() {
+    log_verbose "Installing with apt-get: $*"
+    local apt_sources_list="/tmp/mirrorlist"
+    local apt_opts="Dir::Etc::sourcelist=$apt_sources_list"
+
+    if [[ ! -f "$apt_sources_list" ]]; then
+        log_verbose "Creating a temporary sources.list using mirror $MIRROR_APT"
+        sed -Ee "s|http://.*.ubuntu.com/ubuntu/|$MIRROR_APT|g" \
+            /etc/apt/sources.list > "$apt_sources_list"
+        apt-get -o "$apt_opts" update
+    fi
+
+    # Install the packages
+    DEBIAN_FRONTEND=noninteractive apt-get -o "$apt_opts" install --yes "$@"
+}
+
+install_pip_pkgs() {
+    log_verbose "Installing with pip: $*"
+    "$PROJECT_ROOT/.venv/bin/python3" -m pip install --trusted-host "$MIRROR_BASE" -i "$MIRROR_PYPI" "$@"
+}
+
+# Version comparison: return 0 if A >= B, return 1 if A < B
+_ver_ge() {
+    # Using sort -V for semantic version comparison
+    local A="$1" B="$2"
+    # If the minimum value is not A, then A >= B
+    [ "$(printf '%s\n' "$B" "$A" | sort -V | head -n1)" != "$A" ]
+}
+
+# Simple downloader: curl is preferred, wget is an alternative
+_fetch() {
+    local url="$1" out="$2"
+    ensure_command curl
+    curl -fL --retry 3 --connect-timeout 15 -o "$out" "$url"
+}
+
+# Install Miniforge (Tsinghua mirror) and echo the python3 path
+_install_miniforge_no_sudo() {
+    local arch="$(uname -m)"
+    local fname
+    case "$arch" in
+        x86_64)  fname="Miniforge3-Linux-x86_64.sh" ;;
+        aarch64) fname="Miniforge3-Linux-aarch64.sh" ;;
+        *) log_error "Unsupported arch: $arch"; return 1 ;;
+    esac
+    local url="$MIRROR_MINIFORGE/$fname"
+
+    mkdir -p "$PROJECT_ROOT/.cache"
+    local installer="$PROJECT_ROOT/.cache/$fname"
+
+    log_stage "Downloading Miniforge: $url"
+    _fetch "$url" "$installer"
+
+    local prefix="$PROJECT_ROOT/.miniforge"
+    if [[ -d "$prefix" ]]; then
+        log_stage "Miniforge already exists at $prefix, updating …"
+        bash "$installer" -b -u -p "$prefix" >/dev/null 2>&1
+    else
+        bash "$installer" -b -p "$prefix" >/dev/null 2>&1
+    fi
+    echo "$prefix/bin/python3"
+}
+
+_ensure_python_ge_310() {
+    local py=""
+    if command -v python3 >/dev/null 2>&1; then
+        py="$(command -v python3)"
+    elif command -v python >/dev/null 2>&1; then
+        py="$(command -v python)"
+    fi
+
+    local need_install=1
+    if [[ -n "$py" ]]; then
+        local v
+        v="$("$py" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))')" || v=""
+        log_verbose "Detected system Python: $py ${v:+($v)}"
+        if [[ -n "$v" ]] && _ver_ge "$v" "3.10.0"; then
+            need_install=0
+        fi
+    fi
+
+    if [[ $need_install -eq 1 ]]; then
+        log_stage "Python < 3.10 or not found; installing user-local Miniforge …"
+        py="$(_install_miniforge_no_sudo)" || return 1
+    fi
+
+    log_verbose "Using Python interpreter: $py"
+
+    if [[ ! -x "$py" ]]; then
+        log_error "Usable Python interpreter not found."
+        return 1
+    fi
+
+    log_stage "Upgrading pip/setuptools/wheel in .venv"
+    "$py" -m pip --version || true
+    "$py" -m pip install -U pip setuptools wheel --trusted-host "$MIRROR_BASE" -i "$MIRROR_PYPI"
+}
+
+__uv() {
+  # Prefer using the project's local Python
+  local MINIFORGE_PY="$PROJECT_ROOT/.miniforge/bin/python3"
+  if [[ -x "$MINIFORGE_PY" ]]; then
+    uv --directory="$PROJECT_ROOT" "$@" --python "$MINIFORGE_PY"
+  else
+    # Fallback: still allow uv to resolve the interpreter itself
+    uv --directory="$PROJECT_ROOT" "$@"
+  fi
+}
+
+main() {
+    log_action "Mode: $MODE"
+
+    if [[ "$MODE" == "ggw-ci" ]]; then
+        log_stage "Running in ggw-ci mode"
+    elif [[ "$MODE" == "taihe-dev" ]]; then
+        log_stage "Running in taihe-dev mode"
+    fi
+
+    # Ensure Python >= 3.10
+    log_stage "Checking python version" && _ensure_python_ge_310
+
+    # `uv bulid` runs ANTLR using java. Ensure java exists here.
+    # Since we cannot intercept a missing command in Python.
+    log_stage "Checking uv deps" && ensure_command java uv
+    log_stage "Syncing compiler deps" && __uv sync
+    log_stage "Generate grammar" && __uv build
+    log_stage "Checking build deps" && ensure_command python curl cmake clang ninja
+    log_stage "Done!"
+}
+
+init_shell_options
+chdir_root
+parse_args "$@"
+main

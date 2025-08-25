@@ -45,4 +45,8 @@ compile_flags.txt
 # Clangd
 .cache
 
+# Python
+.miniforge
+.venv
+
 anigen
