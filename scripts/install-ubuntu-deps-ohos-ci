@@ -1,0 +1,168 @@
+#!/bin/bash
+source "$(dirname "$0")/common_lib.sh"
+
+MIRROR_BASE=mirrors.tuna.tsinghua.edu.cn
+MIRROR_APT="http://$MIRROR_BASE/ubuntu"
+MIRROR_PYPI="http://$MIRROR_BASE/pypi/web/simple"
+MODE=""
+
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --mode)
+                MODE="$2"
+                shift 2
+                ;;
+            --mode=*)
+                MODE="${1#*=}"
+                shift
+                ;;
+            --help|-h)
+                echo "Usage: $0 --mode [ggw-ci|taihe-dev]"
+                exit 0
+                ;;
+            *)
+                log_error "Unknown argument: $1"
+                exit 1
+                ;;
+        esac
+    done
+
+    # default
+    if [[ -z "$MODE" ]]; then
+        MODE="taihe-dev"
+    fi
+
+    case "$MODE" in
+        ggw-ci|taihe-dev) ;; # valid
+        *)
+            log_error "Invalid mode: $MODE"
+            echo "Allowed values: ggw-ci, taihe-dev"
+            exit 1
+            ;;
+    esac
+}
+
+# This function is called magically when bash cannot find a command
+command_not_found_handle() {
+    log_action "Command \"$1\" not found, installing..."
+    case "$1" in
+        ninja|uv)       install_pip_pkgs "$1";;
+        java)           install_apt_pkgs default-jre-headless;;
+        python|python3) install_apt_pkgs python-is-python3;;
+        pip|cmake|curl) install_apt_pkgs "$1";;
+        clang-14)       install_apt_pkgs clang-14
+                        install_apt_pkgs lld-14
+                        install_apt_pkgs llvm-14;;
+        *) log_error "Unknown command $1" && exit 2;;
+    esac
+}
+
+ensure_command() {
+    for cmd in "$@"; do
+        command -v "$cmd" &>/dev/null || command_not_found_handle "$cmd"
+    done;
+}
+
+install_apt_pkgs() {
+    log_verbose "Installing with apt: $*"
+    local apt_sources_list="/tmp/mirrorlist"
+    local apt_opts="Dir::Etc::sourcelist=$apt_sources_list"
+
+    if [[ ! -f "$apt_sources_list" ]]; then
+        log_verbose "Creating a temporary sources.list using mirror $MIRROR_APT"
+        sed -Ee "s|http://.*.ubuntu.com/ubuntu/|$MIRROR_APT|g" \
+            /etc/apt/sources.list > "$apt_sources_list"
+        apt-get -o "$apt_opts" update
+    fi
+
+    # Install the packages
+    DEBIAN_FRONTEND=noninteractive apt-get -o "$apt_opts" install --yes "$@"
+}
+
+install_pip_pkgs() {
+    log_verbose "Installing with pip: $*"
+    pip install --trusted-host "$MIRROR_BASE" -i "$MIRROR_PYPI" "$@"
+}
+
+set_alt() {
+  # $1: name shown to alternatives, $2: generic cmd (without path), $3: target absolute path, $4: priority
+  local name="$1" cmd="$2" target="$3" prio="${4:-140}"
+  if [[ -x "$target" ]]; then
+    update-alternatives --install "/usr/bin/$cmd" "$name" "$target" "$prio" >/dev/null 2>&1 || true
+    # Only switch when current alternative exists and is not the desired one
+    local current
+    current="$(readlink -f "/usr/bin/$cmd" || true)"
+    if [[ "$current" != "$target" ]]; then
+      update-alternatives --set "$name" "$target" >/dev/null 2>&1 || true
+    fi
+  fi
+}
+
+use_llvm14_by_alternatives() {
+  # Map the common clang/llvm tools to versioned binaries
+  local base="/usr/bin"
+  # Core compilers
+  set_alt clang       clang       "$base/clang-14"
+  set_alt clang++     clang++     "$base/clang++-14"
+  set_alt cc          cc          "$base/clang-14"
+  set_alt c++         c++         "$base/clang++-14"
+  # Linkers and binutils-alikes
+  set_alt ld.lld      ld.lld      "$base/ld.lld-14"
+  set_alt lld         lld         "$base/lld-14"
+  set_alt ar          llvm-ar     "$base/llvm-ar-14"
+  set_alt ranlib      llvm-ranlib "$base/llvm-ranlib-14"
+  set_alt nm          llvm-nm     "$base/llvm-nm-14"
+  set_alt objdump     llvm-objdump "$base/llvm-objdump-14"
+  set_alt strip       llvm-strip  "$base/llvm-strip-14"
+  # Tooling (optional)
+  set_alt clang-tidy  clang-tidy  "$base/clang-tidy-14"
+  set_alt clang-format clang-format "$base/clang-format-14"
+  set_alt llvm-symbolizer llvm-symbolizer "$base/llvm-symbolizer-14"
+
+  # Persist env for future non-interactive shells started by the batch system
+  cat >/etc/profile.d/clang14.sh <<'EOF'
+# Prefer system clang-14
+export CC=clang
+export CXX=clang++
+# Make sure /usr/bin (alternatives) takes effect; /usr/local/bin usually already in front
+case ":$PATH:" in
+  *:/usr/bin:*) :;;
+  *) export PATH="/usr/bin:$PATH";;
+esac
+# Helpful for build systems that detect LLVM toolchain
+export LLVM_SYMBOLIZER=$(command -v llvm-symbolizer || true)
+EOF
+}
+
+verify_llvm14() {
+  echo "[verify] which clang: $(command -v clang || true)"
+  echo "[verify] clang version:"
+  clang --version || true
+  echo "[verify] ld.lld path: $(command -v ld.lld || true)"
+}
+
+main() {
+    log_action "Mode: $MODE"
+
+    if [[ "$MODE" == "ggw-ci" ]]; then
+        log_stage "Running in ggw-ci mode"
+    elif [[ "$MODE" == "taihe-dev" ]]; then
+        log_stage "Running in taihe-dev mode"
+    fi
+    # `uv bulid` runs ANTLR using java. Ensure java exists here.
+    # Since we cannot intercept a missing command in Python.
+    log_stage "Checking uv deps" && ensure_command java uv
+    log_stage "Syncing compiler deps" && _uv sync
+    log_stage "Generate grammar" && _uv build
+    log_stage "Checking build deps" && ensure_command python curl cmake ninja
+    verify_llvm14
+    log_stage "Checking clang-14" && ensure_command clang-14 && use_llvm14_by_alternatives
+    verify_llvm14
+    log_stage "Done!"
+}
+
+init_shell_options
+chdir_root
+parse_args "$@"
+main
