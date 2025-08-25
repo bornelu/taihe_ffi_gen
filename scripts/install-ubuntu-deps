@@ -80,8 +80,13 @@ install_apt_pkgs() {
 
 install_pip_pkgs() {
     log_verbose "Installing with pip3: $*"
-    pip3 install --trusted-host "$MIRROR_BASE" -i "$MIRROR_PYPI" --upgrade setuptools
-    pip3 install --trusted-host "$MIRROR_BASE" -i "$MIRROR_PYPI" "$@"
+    if [[ "$1" == "uv" ]]; then
+        log_verbose "Installing uv using official installer"
+        curl -LsSf https://astral.sh/uv/install.sh | sh
+    else
+        pip3 install --trusted-host "$MIRROR_BASE" -i "$MIRROR_PYPI" --upgrade setuptools
+        pip3 install --trusted-host "$MIRROR_BASE" -i "$MIRROR_PYPI" "$@"
+    fi
 }
 
 main() {
