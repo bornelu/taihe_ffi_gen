@@ -80,6 +80,12 @@ install_apt_pkgs() {
 
 install_pip_pkgs() {
     log_verbose "Installing with pip3: $*"
+    pip3 -V
+    log_verbose "Upgrading pip3"
+    pip3 install --trusted-host "$MIRROR_BASE" -i "$MIRROR_PYPI" --upgrade pip
+    pip3 -V
+
+    log_verbose "Upgrading setuptools"
     pip3 install --trusted-host "$MIRROR_BASE" -i "$MIRROR_PYPI" --upgrade setuptools
     pip3 install --trusted-host "$MIRROR_BASE" -i "$MIRROR_PYPI" "$@"
 }
