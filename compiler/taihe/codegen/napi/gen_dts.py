@@ -50,6 +50,10 @@ class DtsCodeGenerator:
             self.gen_namespace(ns, target)
 
     def gen_namespace(self, ns: Namespace, target: DtsWriter):
+        for head in ns.dts_injected_heads:
+            target.write_block(head)
+        for code in ns.dts_injected_codes:
+            target.write_block(code)
         for pkg in ns.packages:
             self.gen_package(pkg, target)
         for child_ns_name, child_ns in ns.children.items():
@@ -124,6 +128,9 @@ class DtsCodeGenerator:
             f"{struct_decl} {{",
             f"}}",
         ):
+            for injected in struct_napi_info.interfacets_dts_injected_codes:
+                target.write_block(injected)
+
             for field in struct_napi_info.dts_fields:
                 readonly = "readonly " if ReadOnlyAttr.get(field) is not None else ""
                 ty_napi_info = TypeNapiInfo.get(self.am, field.ty_ref.resolved_ty)
@@ -140,7 +147,7 @@ class DtsCodeGenerator:
         if not struct_napi_info.is_class():
             return
 
-        struct_decl = f"declare class {struct_napi_info.dts_type_name}"
+        struct_decl = f"class {struct_napi_info.dts_type_name}"
         if struct_napi_info.dts_iface_parents:
             parents = []
             for parent in struct_napi_info.dts_iface_parents:
@@ -155,6 +162,9 @@ class DtsCodeGenerator:
             f"{struct_decl} {{",
             f"}}",
         ):
+            for injected in struct_napi_info.class_dts_injected_codes:
+                target.write_block(injected)
+
             params = []
             for parts in struct_napi_info.dts_final_fields:
                 final = parts[-1]
@@ -189,6 +199,8 @@ class DtsCodeGenerator:
             f"export interface {iface_napi_info.dts_type_name}{extends_str} {{",
             f"}}",
         ):
+            for injected in iface_napi_info.interface_dts_injected_codes:
+                target.write_block(injected)
             self.gen_iface_methods_decl(iface.methods, target)
 
     def gen_iface_class(
@@ -199,7 +211,7 @@ class DtsCodeGenerator:
         iface_napi_info = IfaceNapiInfo.get(self.am, iface)
         iface_abi_info = IfaceAbiInfo.get(self.am, iface)
 
-        iface_decl = f"declare class {iface_napi_info.dts_type_name}"
+        iface_decl = f"class {iface_napi_info.dts_type_name}"
         if iface_napi_info.dts_iface_parents:
             parents = []
             for parent in iface_napi_info.dts_iface_parents:
@@ -214,6 +226,9 @@ class DtsCodeGenerator:
             f"{iface_decl} {{",
             f"}}",
         ):
+            for injected in iface_napi_info.class_dts_injected_codes:
+                target.write_block(injected)
+
             if ctor := iface_napi_info.ctor:
                 params = []
                 for param in ctor.params:
@@ -286,7 +301,7 @@ class DtsCodeGenerator:
         if enum_napi_info.is_literal:
             for item in enum.items:
                 target.writelns(
-                    f"export declare const {item.name} = {dumps(item.value)};",
+                    f"export const {item.name} = {dumps(item.value)};",
                 )
         else:
             with target.indented(
