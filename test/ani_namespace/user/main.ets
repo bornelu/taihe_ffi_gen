@@ -1225,8 +1225,15 @@ function testattributeString() {
     arktest.assertEQ(name, "String")
 }
 function testattributei8() {
+    console.log("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
     let i8 = namespace2Test.inner.PrintTestInterfaceNumberi8(instance)
-    console.log("instance.i8 is " + i8)
+    console.log("yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy");
+    let i8asint = i8 as int;
+    console.log("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let sum = "instance.i8 is " + i8;
+    console.log("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    console.log(sum)
+    console.log("ccccccccccccccccccccccccccccccccccc");
     arktest.assertEQ(i8, -128)
 }
 function testattributei16() {
