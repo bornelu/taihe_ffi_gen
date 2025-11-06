@@ -528,11 +528,13 @@ class PythonBuild(CachedResource):
             if dir_path != target_dir and dir_path.exists():
                 shutil.rmtree(dir_path, ignore_errors=True)
 
-        # Remove unneeded directories extracted from the tgz
-        for dir in tgz_top_dirs:
-            dir_path = parent_dir / dir
-            if dir_path != target_dir and dir_path.exists():
-                shutil.rmtree(dir_path, ignore_errors=True)
+    @override
+    @classmethod
+    def construct(cls, ctx: ResourceContext) -> Self:
+        self = cls(cls.locate(ctx))
+        self.fetch()
+        return self
+
 
 class Antlr(CachedResource):
     CLI_NAME = "antlr"
